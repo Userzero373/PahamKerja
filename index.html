@@ -307,6 +307,21 @@ dialog.modal::backdrop { background: rgba(15,23,42,.5); }
 @keyframes putar { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .spinner { animation-duration: 2.4s; } }
 
+/* Tur sorot */
+.tur-lapis { position: fixed; inset: 0; z-index: 80; }
+.tur-sorot { position: fixed; z-index: 81; border-radius: 12px; box-shadow: 0 0 0 9999px rgba(15,23,42,.58); outline: 3px solid #60a5fa; outline-offset: 2px; pointer-events: none; transition: all .25s ease; }
+.tur-sorot.tengah { left: 50%; top: 40%; width: 0; height: 0; outline: 0; }
+.tur-kartu { position: fixed; z-index: 95; width: min(380px, calc(100vw - 24px)); background: var(--surface); color: var(--text); border-radius: 16px; padding: 18px 18px 14px; box-shadow: 0 20px 50px rgba(15,23,42,.35); border: 1px solid var(--border); }
+.tur-kartu h2 { font-size: 17px; margin-bottom: 6px; }
+.tur-kartu p { color: var(--text-2); font-size: 14.5px; }
+.tur-kaki { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 16px; flex-wrap: wrap; }
+.tur-titik { display: flex; gap: 5px; align-items: center; }
+.tur-titik span { width: 7px; height: 7px; border-radius: 50%; background: var(--border-strong); }
+.tur-titik span.aktif { background: var(--primary); width: 18px; border-radius: 4px; }
+.tur-langkah { font-size: 12px; font-weight: 700; color: var(--primary-ink); text-transform: uppercase; letter-spacing: .05em; margin-bottom: 4px; }
+@media (prefers-reduced-motion: reduce) { .tur-sorot { transition: none; } }
+@media print { .tur-lapis, .tur-sorot, .tur-kartu { display: none !important; } }
+
 @media print {
   .sidebar, .topbar, .no-print, .toast, .tirai { display: none !important; }
   .app { display: block; }
@@ -955,7 +970,9 @@ const IKON = {
   bawah: "M12 5v14M19 12l-7 7-7-7",
   mata: "M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12zM12 15a3 3 0 100-6 3 3 0 000 6z",
   orang: "M20 21v-2a4 4 0 00-4-4H8a4 4 0 00-4 4v2M12 11a4 4 0 100-8 4 4 0 000 8z",
-  unduh: "M12 3v12M7 10l5 5 5-5M5 21h14"
+  unduh: "M12 3v12M7 10l5 5 5-5M5 21h14",
+  tanya: "M12 22a10 10 0 100-20 10 10 0 000 20zM9.1 9a3 3 0 015.8 1c0 2-3 3-3 3M12 17h.01",
+  keluar: "M9 21H5a2 2 0 01-2-2V5a2 2 0 012-2h4M16 17l5-5-5-5M21 12H9"
 };
 function ikon(n, size = 18) {
   const ns = "http://www.w3.org/2000/svg";
@@ -1058,10 +1075,10 @@ function sopDariTemplat(t, terbit, idBaru) {
 }
 function dataDasar(usaha) {
   return {
-    versi: 3, usaha, peran: [], sop: [], orang: [], progres: {}, chat: {}, tanya: [], logServer: [],
+    versi: 3, usaha, peran: [], sop: [], orang: [], progres: {}, chat: {}, tanya: [], logServer: [], terhapus: [], turSelesai: {},
     pengaturan: {
       ai: { mode: "lokal", provider: "gemini", endpoint: "", model: "gemini-flash-latest" },
-      server: { url: "", kunci: "", botUsername: "", waNomor: "", status: null, terakhir: 0 }
+      server: { url: "", kunci: "", token: "", botUsername: "", waNomor: "", status: null, terakhir: 0 }
     },
     viewer: "pemilik"
   };
@@ -1303,37 +1320,61 @@ function susunLokal(posisi, catatan) {
 /* =====================================================================
    SERVER (Google Apps Script): sinkron data, AI, dan bot Telegram/WhatsApp
    ===================================================================== */
-async function panggilServer(obj, batas = 30000) {
-  const url = S.pengaturan.server.url;
+const ID_SERVER = url => (/\/macros\/s\/([^/]+)\/exec/.exec(url || "") || [])[1] || "";
+const URL_SERVER = id => "https://script.google.com/macros/s/" + id + "/exec";
+const masukAkun = () => !!(S && S.pengaturan.server.token);
+async function panggilKe(url, obj, batas = 30000) {
   if (!url) throw new Error("Alamat server belum diisi");
   const ctrl = new AbortController(), timer = setTimeout(() => ctrl.abort(), batas);
   try {
     const r = await fetch(url, { method: "POST", headers: { "Content-Type": "text/plain;charset=utf-8" }, body: JSON.stringify(obj), signal: ctrl.signal });
     return await r.json();
   } catch (e) {
-    throw new Error(e.name === "AbortError" ? "Server terlalu lama menjawab" : "Tidak bisa menghubungi server. Periksa alamat dan koneksi.");
+    throw new Error(e.name === "AbortError" ? "Server terlalu lama menjawab. Coba lagi." : "Tidak bisa menghubungi server. Periksa koneksi internet.");
   } finally { clearTimeout(timer); }
 }
-function dataUntukServer() { return { usaha: S.usaha, peran: S.peran, sop: S.sop, orang: S.orang, progres: S.progres }; }
+async function panggilServer(obj, batas = 30000) {
+  const sv = S.pengaturan.server;
+  const r = await panggilKe(sv.url, Object.assign({}, obj, sv.token ? { token: sv.token } : {}, !sv.token && sv.kunci ? { kunci: sv.kunci } : {}), batas);
+  if (r && r.kode === "sesi" && sv.token) { sesiHabis(); throw new Error("Sesi berakhir. Silakan masuk lagi."); }
+  return r;
+}
+function sesiHabis() {
+  const id = ID_SERVER(S.pengaturan.server.url);
+  S.pengaturan.server.token = ""; S.pengaturan.server.status = null; simpan(true);
+  toast("Sesi berakhir. Silakan masuk lagi.");
+  location.hash = "#/masuk?s=" + id;
+}
+const tandai = o => { if (o) o.diperbarui = Date.now(); return o; };
+function catatHapus(jenis, id) { if (!S.terhapus) S.terhapus = []; S.terhapus.push({ jenis, id, waktu: Date.now() }); }
+function dataUntukServer() { return { usaha: S.usaha, peran: S.peran, sop: S.sop, orang: S.orang, progres: S.progres, terhapus: S.terhapus || [] }; }
+function terapkanDataServer(d) {
+  if (d.usaha && d.usaha.nama) S.usaha = d.usaha;
+  if (Array.isArray(d.peran)) S.peran = d.peran;
+  if (Array.isArray(d.sop)) S.sop = d.sop;
+  if (Array.isArray(d.orang)) S.orang = d.orang;
+  if (d.progres && typeof d.progres === "object") S.progres = d.progres;
+  if (Array.isArray(d.log)) S.logServer = d.log;
+}
 let sedangSinkron = false, timerSinkron = null;
 function jadwalSinkron() {
-  if (!S || !S.pengaturan.server.url || !S.pengaturan.server.status) return;
+  if (!S || !S.pengaturan.server.url || !(S.pengaturan.server.status || S.pengaturan.server.token)) return;
   clearTimeout(timerSinkron); timerSinkron = setTimeout(() => sinkron(true), 2500);
 }
 async function sinkron(diam) {
-  if (sedangSinkron || !S.pengaturan.server.url) return false;
+  if (sedangSinkron || !S || !S.pengaturan.server.url) return false;
   sedangSinkron = true; perbaruiStatusSinkron("jalan");
   try {
-    const r = await panggilServer({ action: "sinkron", kunci: S.pengaturan.server.kunci, data: dataUntukServer() });
-    if (!r || !r.ok) throw new Error((r && r.pesan) || "Sinkron gagal");
-    const d = r.data || {};
-    if (Array.isArray(d.orang)) S.orang = d.orang;
-    if (d.progres && typeof d.progres === "object") S.progres = d.progres;
-    if (Array.isArray(d.log)) S.logServer = d.log;
+    const kirimHapus = (S.terhapus || []).length;
+    const r = await panggilServer({ action: "sinkron", data: dataUntukServer() });
+    if (!r || !r.ok) throw new Error((r && r.pesan) || "Gagal menyimpan ke server");
+    terapkanDataServer(r.data || {});
+    if (S.terhapus) S.terhapus = S.terhapus.slice(kirimHapus);
     S.pengaturan.server.terakhir = Date.now();
     simpan(true);
     perbaruiStatusSinkron("ok");
-    if (!diam) { toast("Data tersinkron dengan server."); render(); }
+    if (!diam) toast("Data tersimpan di server.");
+    if (!editor && !document.querySelector("dialog[open]") && !$(".tur-kartu") && !(document.activeElement && /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName))) render();
     return true;
   } catch (e) {
     perbaruiStatusSinkron("gagal");
@@ -1343,13 +1384,149 @@ async function sinkron(diam) {
 }
 function perbaruiStatusSinkron(st) {
   const el = $("#status-sinkron"); if (!el) return;
-  el.replaceChildren(h("span", { class: "titik " + (st === "ok" ? "hijau" : st === "jalan" ? "biru" : "kuning") }), st === "jalan" ? "Menyinkronkan..." : st === "ok" ? "Tersinkron " + relatif(S.pengaturan.server.terakhir) : "Sinkron gagal, coba lagi");
+  el.replaceChildren(h("span", { class: "titik " + (st === "ok" ? "hijau" : st === "jalan" ? "biru" : "kuning") }), st === "jalan" ? "Menyimpan ke server..." : st === "ok" ? "Tersimpan di server " + relatif(S.pengaturan.server.terakhir) : "Gagal menyimpan, tekan untuk coba lagi");
+}
+async function keluarAkun() {
+  if (!(await konfirmasi("Keluar dari akun?", "Data tetap aman di server. Anda bisa masuk lagi kapan saja dengan password.", "Keluar"))) return;
+  const id = ID_SERVER(S.pengaturan.server.url);
+  try { await sinkron(true); await panggilServer({ action: "keluar" }); } catch (e) { /* tetap keluar */ }
+  try { localStorage.removeItem(KUNCI_DATA); } catch (e) {}
+  S = null; location.hash = "#/masuk?s=" + id;
+}
+function modalGantiPassword() {
+  const lama = h("input", { class: "input", id: "pw-lama", type: "password", autocomplete: "current-password" });
+  const baru = h("input", { class: "input", id: "pw-baru", type: "password", autocomplete: "new-password", minlength: "8" });
+  const ulang = h("input", { class: "input", id: "pw-ulang", type: "password", autocomplete: "new-password" });
+  const galat = h("p", { class: "info merah", hidden: true, role: "alert" });
+  modal({ judul: "Ganti password", isi: h("div", null, field("Password lama", lama), field("Password baru", baru, "Minimal 8 karakter. Gabungkan huruf dan angka agar sulit ditebak."), field("Ulangi password baru", ulang), galat),
+    aksi: [{ label: "Batal" }, { label: "Simpan password", jenis: "btn-utama", klik: async () => {
+      const salah = m => { galat.textContent = m; galat.hidden = false; return false; };
+      if (baru.value.length < 8) return salah("Password baru minimal 8 karakter.");
+      if (baru.value !== ulang.value) return salah("Ulangan password baru tidak sama.");
+      try { const r = await panggilServer({ action: "gantiPassword", lama: lama.value, baru: baru.value }); if (!r.ok) return salah(r.pesan); toast("Password berhasil diganti."); }
+      catch (e) { return salah(e.message); }
+    } }] });
+}
+
+/* ---------- Halaman masuk, aktivasi, dan lupa password ---------- */
+function queryHash() { const q = {}; const i = location.hash.indexOf("?"); if (i >= 0) new URLSearchParams(location.hash.slice(i + 1)).forEach((v, k) => { q[k] = v; }); return q; }
+let ms = null;
+function halamanMasuk() {
+  const q = queryHash();
+  const idDariLink = q.s || (S && ID_SERVER(S.pengaturan.server.url)) || "";
+  if (!ms || ms.id !== idDariLink || ms.kodeAkt !== (q.a || "")) ms = { id: idDariLink, kodeAkt: q.a || "", tahap: idDariLink ? "muat" : "tautan", info: null, pesan: "" };
+  const wrap = h("div", { class: "wizard" }), kartu = h("div", { class: "kartu wizard-kartu", style: "max-width:460px" });
+  wrap.append(kartu);
+  const logo = h("div", { class: "brand", style: "margin-bottom:18px" }, h("div", { class: "logo" }, "PK"), h("div", null, h("b", null, "PahamKerja"), h("small", null, ms.info && ms.info.namaUsaha ? ms.info.namaUsaha : "Masuk ke akun usaha")));
+  const galat = h("p", { class: "info merah", role: "alert", hidden: !ms.pesan, style: "margin-bottom:12px" }, ms.pesan || "");
+  const salah = m => { galat.textContent = m; galat.hidden = false; };
+  const sibuk = (b, teks) => { b.disabled = true; b.replaceChildren(h("span", { class: "spinner", "aria-hidden": "true" }), teks); };
+  const urlNya = () => URL_SERVER(ms.id);
+  async function berhasil(r) {
+    const url = urlNya();
+    const sama = S && S.pengaturan.server.url === url;
+    if (!sama) S = dataDasar({ nama: (r.info && r.info.namaUsaha) || "", kota: "", jenis: "" });
+    const sv = S.pengaturan.server;
+    sv.url = url; sv.token = r.token; sv.kunci = "";
+    sv.status = { ai: !!r.info.ai, model: r.info.model || "", telegram: !!r.info.telegram, botUsername: r.info.botUsername || "", whatsapp: !!r.info.whatsapp };
+    if (r.info.botUsername) sv.botUsername = r.info.botUsername;
+    S.pengaturan.ai.mode = r.info.ai ? "server" : "lokal";
+    S.viewer = "pemilik";
+    const t = await panggilServer({ action: "tarik" });
+    if (t && t.ok) terapkanDataServer(t.data || {});
+    if (!S.usaha.nama && r.info.namaUsaha) S.usaha.nama = r.info.namaUsaha;
+    simpan(true); ms = null;
+    if (!S.sop.length && !S.orang.length) { wz = { langkah: 1, jenis: null, akun: true }; location.hash = "#/siapkan"; }
+    else { location.hash = "#/beranda"; toast("Selamat datang kembali."); }
+  }
+  if (ms.tahap === "muat") {
+    kartu.append(logo, h("p", { class: "redup" }, h("span", { class: "spinner", "aria-hidden": "true", style: "margin-right:8px" }), "Menghubungi server usaha..."));
+    panggilKe(urlNya(), { action: "info" }).then(info => {
+      if (!info || !info.ok) throw new Error("Server tidak dikenali.");
+      ms.info = info;
+      ms.tahap = !info.punyaPassword ? (ms.kodeAkt ? "aktivasi" : "belumAktif") : "masuk";
+      render();
+    }).catch(e => { ms.tahap = "tautan"; ms.pesan = e.message + " Periksa tautan dari penyedia."; render(); });
+    return wrap;
+  }
+  if (ms.tahap === "tautan") {
+    const inp = h("input", { class: "input", id: "m-link", placeholder: "Tempel tautan masuk dari penyedia" });
+    const b = tombol("Lanjut", { jenis: "btn-utama", lebar: true, besar: true, klik: () => {
+      const v = inp.value.trim(), m = /[?&]s=([\w-]+)/.exec(v) || /\/macros\/s\/([\w-]+)\/exec/.exec(v);
+      if (!m) return salah("Tautan tidak dikenali. Tautan dari penyedia biasanya berisi ?s= di bagian akhir.");
+      const a = (/[?&]a=([\w-]+)/.exec(v) || [])[1];
+      location.hash = "#/masuk?s=" + m[1] + (a ? "&a=" + a : "");
+    } });
+    kartu.append(logo, h("h1", { tabindex: "-1" }, "Masuk ke akun usaha"), h("p", { class: "redup", style: "margin:6px 0 16px" }, "Buka tautan masuk yang dikirim penyedia PahamKerja, atau tempel tautannya di sini."), galat, field("Tautan masuk", inp), b,
+      h("p", { class: "redup kecil", style: "margin-top:16px;text-align:center" }, "Belum punya akun? ", h("a", { href: "#/", onclick: () => { ms = null; } }, "Coba versi demo tanpa akun")));
+    return wrap;
+  }
+  if (ms.tahap === "belumAktif") {
+    kartu.append(logo, h("h1", { tabindex: "-1" }, "Akun belum diaktifkan"), h("p", { class: "redup", style: "margin-top:8px" }, "Buka tautan aktivasi yang dikirim penyedia untuk membuat password pertama Anda. Bila tautannya hilang, minta tautan baru ke penyedia."));
+    return wrap;
+  }
+  if (ms.tahap === "aktivasi") {
+    const pw = h("input", { class: "input", id: "m-pw", type: "password", autocomplete: "new-password", minlength: "8" });
+    const pw2 = h("input", { class: "input", id: "m-pw2", type: "password", autocomplete: "new-password" });
+    const b = tombol("Buat password dan masuk", { jenis: "btn-utama", lebar: true, besar: true, klik: async () => {
+      if (pw.value.length < 8) return salah("Password minimal 8 karakter.");
+      if (pw.value !== pw2.value) return salah("Ulangan password tidak sama.");
+      sibuk(b, "Menyiapkan akun...");
+      try { const r = await panggilKe(urlNya(), { action: "aktivasi", kode: ms.kodeAkt, password: pw.value }); if (!r.ok) throw new Error(r.pesan); await berhasil(r); }
+      catch (e) { ms.pesan = e.message; render(); }
+    } });
+    kartu.append(logo, h("h1", { tabindex: "-1" }, "Buat password Anda"), h("p", { class: "redup", style: "margin:6px 0 16px" }, "Ini pertama kali Anda masuk" + (ms.info.namaUsaha ? " ke " + ms.info.namaUsaha : "") + ". Buat password untuk masuk berikutnya, dari HP atau laptop mana pun."),
+      galat, field("Password baru", pw, "Minimal 8 karakter. Gabungkan huruf dan angka."), field("Ulangi password", pw2), b);
+    return wrap;
+  }
+  if (ms.tahap === "masuk") {
+    const pw = h("input", { class: "input", id: "m-pw", type: "password", autocomplete: "current-password" });
+    const b = tombol("Masuk", { jenis: "btn-utama", lebar: true, besar: true, type: "submit" });
+    const form = h("form", { onsubmit: async e => {
+      e.preventDefault();
+      if (!pw.value) return salah("Isi password.");
+      sibuk(b, "Masuk...");
+      try { const r = await panggilKe(urlNya(), { action: "masuk", password: pw.value }); if (!r.ok) throw new Error(r.pesan); await berhasil(r); }
+      catch (x) { ms.pesan = x.message; render(); }
+    } }, galat, field("Password", pw), b);
+    kartu.append(logo, h("h1", { tabindex: "-1" }, "Masuk"), h("p", { class: "redup", style: "margin:6px 0 16px" }, "Masukkan password akun " + (ms.info.namaUsaha || "usaha Anda") + "."), form,
+      h("p", { style: "margin-top:14px;text-align:center" }, h("button", { type: "button", class: "btn btn-hantu btn-kecil", onclick: () => { ms.tahap = "lupa"; ms.pesan = ""; render(); } }, "Lupa password?")));
+    requestAnimationFrame(() => pw.focus());
+    return wrap;
+  }
+  if (ms.tahap === "lupa") {
+    const b = tombol("Kirim kode ke email", { jenis: "btn-utama", lebar: true, besar: true, klik: async () => {
+      sibuk(b, "Mengirim...");
+      try { const r = await panggilKe(urlNya(), { action: "lupa" }); if (!r.ok) throw new Error(r.pesan); ms.emailSamar = r.emailSamar; ms.tahap = "reset"; ms.pesan = ""; render(); }
+      catch (e) { ms.pesan = e.message; render(); }
+    } });
+    kartu.append(logo, h("h1", { tabindex: "-1" }, "Lupa password"), h("p", { class: "redup", style: "margin:6px 0 16px" }, "Kami kirim kode 6 angka ke email pemilik" + (ms.info.emailSamar ? " (" + ms.info.emailSamar + ")" : "") + ". Kode berlaku 15 menit."), galat, b,
+      h("p", { style: "margin-top:14px;text-align:center" }, h("button", { type: "button", class: "btn btn-hantu btn-kecil", onclick: () => { ms.tahap = "masuk"; ms.pesan = ""; render(); } }, "Kembali ke halaman masuk")));
+    return wrap;
+  }
+  if (ms.tahap === "reset") {
+    const kode = h("input", { class: "input", id: "m-kode", inputmode: "numeric", autocomplete: "one-time-code", maxlength: "6" });
+    const pw = h("input", { class: "input", id: "m-pw", type: "password", autocomplete: "new-password" });
+    const pw2 = h("input", { class: "input", id: "m-pw2", type: "password", autocomplete: "new-password" });
+    const b = tombol("Simpan password baru", { jenis: "btn-utama", lebar: true, besar: true, klik: async () => {
+      if (!/^\d{6}$/.test(kode.value.trim())) return salah("Kode terdiri dari 6 angka.");
+      if (pw.value.length < 8) return salah("Password minimal 8 karakter.");
+      if (pw.value !== pw2.value) return salah("Ulangan password tidak sama.");
+      sibuk(b, "Menyimpan...");
+      try { const r = await panggilKe(urlNya(), { action: "resetPassword", kode: kode.value.trim(), password: pw.value }); if (!r.ok) throw new Error(r.pesan); await berhasil(r); }
+      catch (e) { ms.pesan = e.message; render(); }
+    } });
+    kartu.append(logo, h("h1", { tabindex: "-1" }, "Buat password baru"), h("p", { class: "redup", style: "margin:6px 0 16px" }, "Kode sudah dikirim ke " + (ms.emailSamar || "email pemilik") + ". Periksa juga folder spam."), galat,
+      field("Kode dari email", kode), field("Password baru", pw, "Minimal 8 karakter."), field("Ulangi password baru", pw2), b);
+    return wrap;
+  }
+  return wrap;
 }
 
 /* =====================================================================
    ROUTER DAN KERANGKA
    ===================================================================== */
-const rute = () => (location.hash.replace(/^#\/?/, "") || "").split("/").filter(Boolean);
+const rute = () => (location.hash.replace(/^#\/?/, "").split("?")[0] || "").split("/").filter(Boolean);
 const pergi = p => { if (location.hash === "#/" + p) render(); else location.hash = "#/" + p; };
 let ruteSebelum = "";
 window.addEventListener("hashchange", render);
@@ -1358,7 +1535,7 @@ const NAV_PEMILIK = [
   { p: "beranda", label: "Beranda", ik: "beranda" },
   { p: "sop", label: "SOP", ik: "sop", hitung: () => S.sop.length },
   { p: "templat", label: "Templat SOP", ik: "templat" },
-  { p: "tim", label: "Tim & Peran", ik: "tim", hitung: () => S.orang.length },
+  { p: "tim", label: "Karyawan & Posisi", ik: "tim", hitung: () => S.orang.length },
   { p: "laporan", label: "Laporan", ik: "laporan" },
   { p: "hubungkan", label: "Telegram & WhatsApp", ik: "hubung" },
   { p: "pengaturan", label: "Pengaturan", ik: "atur" }
@@ -1372,7 +1549,9 @@ const HALAMAN_KARYAWAN = ["saya", "baca", "kuis", "latihan", "mentor", "akun"];
 
 function render() {
   const root = $("#root");
-  if (!S) { root.replaceChildren(halamanWizard()); return; }
+  const r0 = rute()[0];
+  if (r0 === "masuk") { tutupTur(); root.replaceChildren(halamanMasuk()); return; }
+  if (!S || (r0 === "siapkan" && wz.akun)) { tutupTur(); root.replaceChildren(halamanWizard()); return; }
   if (S.viewer !== "pemilik" && !orangById(S.viewer)) S.viewer = "pemilik";
   const pemilik = S.viewer === "pemilik";
   const r = rute();
@@ -1391,20 +1570,22 @@ function render() {
   const sv = S.pengaturan.server;
 
   const pilihViewer = h("select", { id: "pilih-viewer", onchange: e => { S.viewer = e.target.value; simpan(true); tutupMenu(); pergi(S.viewer === "pemilik" ? "beranda" : "saya"); } },
-    h("option", { value: "pemilik" }, "Pemilik usaha"),
-    S.orang.length ? h("optgroup", { label: "Karyawan (simulasi)" }, S.orang.map(o => h("option", { value: o.id }, o.nama))) : null);
+    h("option", { value: "pemilik" }, "Pemilik usaha (Anda)"),
+    S.orang.length ? h("optgroup", { label: "Coba sebagai karyawan" }, S.orang.map(o => h("option", { value: o.id }, o.nama))) : null);
   pilihViewer.value = S.viewer;
 
   const sidebar = h("aside", { class: "sidebar", id: "sidebar", "aria-label": "Navigasi" },
     h("div", { class: "brand" }, h("div", { class: "logo", "aria-hidden": "true" }, "PK"), h("div", { class: "tumbuh" }, h("b", null, "PahamKerja"), h("small", { class: "potong" }, S.usaha.nama))),
-    h("div", { class: "viewer" }, h("label", { for: "pilih-viewer" }, "Lihat sebagai"), pilihViewer),
-    h("nav", null, h("ul", { class: "nav" }, nav.map(n => h("li", null, h("a", { href: "#/" + n.p, "aria-current": aktif === n.p ? "page" : null, onclick: tutupMenu }, ikon(n.ik), n.label, n.hitung ? h("span", { class: "hitung" }, n.hitung()) : null))))),
+    h("div", { class: "viewer", "data-tur": "viewer" }, h("label", { for: "pilih-viewer" }, "Tampilan"), pilihViewer),
+    h("nav", { "data-tur": "nav" }, h("ul", { class: "nav" }, nav.map(n => h("li", null, h("a", { href: "#/" + n.p, "data-tur": "nav-" + n.p, "aria-current": aktif === n.p ? "page" : null, onclick: tutupMenu }, ikon(n.ik), n.label, n.hitung ? h("span", { class: "hitung" }, n.hitung()) : null))))),
     h("div", { class: "sidebar-kaki" },
-      sv.status ? h("button", { class: "mesin btn-hantu", id: "status-sinkron", type: "button", style: "cursor:pointer;text-align:left", onclick: () => sinkron(false), title: "Sinkronkan sekarang" }, h("span", { class: "titik hijau" }), "Tersinkron " + relatif(sv.terakhir)) : null,
-      h("div", { class: "mesin" }, h("span", { class: "titik " + (mesin.warna === "kuning" ? "kuning" : mesin.warna === "hijau" ? "hijau" : "biru") }), mesin.teks)
+      h("button", { type: "button", class: "btn btn-lembut btn-lebar", "data-tur": "bantuan", onclick: () => { tutupMenu(); mulaiTur(pemilik ? "pemilik" : "karyawan"); } }, ikon("tanya", 17), "Panduan aplikasi"),
+      sv.status || sv.token ? h("button", { class: "mesin btn-hantu", id: "status-sinkron", type: "button", style: "cursor:pointer;text-align:left", onclick: () => sinkron(false), title: "Simpan ke server sekarang" }, h("span", { class: "titik hijau" }), sv.terakhir ? "Tersimpan di server " + relatif(sv.terakhir) : "Terhubung ke server") : null,
+      h("div", { class: "mesin" }, h("span", { class: "titik " + (mesin.warna === "kuning" ? "kuning" : mesin.warna === "hijau" ? "hijau" : "biru") }), mesin.teks),
+      sv.token ? h("button", { type: "button", class: "btn btn-hantu btn-kecil", onclick: keluarAkun }, ikon("keluar", 15), "Keluar") : null
     )
   );
-  const topbar = h("div", { class: "topbar" }, tombol("", { jenis: "btn-hantu btn-ikon", ikon: "menu", aria: "Buka menu", klik: bukaMenu }), h("b", null, "PahamKerja · " + S.usaha.nama));
+  const topbar = h("div", { class: "topbar" }, tombol("", { jenis: "btn-hantu btn-ikon", ikon: "menu", aria: "Buka menu", klik: bukaMenu }), h("b", null, "PahamKerja · " + S.usaha.nama), tombol("", { jenis: "btn-hantu btn-ikon", ikon: "tanya", aria: "Panduan aplikasi", klik: () => mulaiTur(pemilik ? "pemilik" : "karyawan") }));
   const main = h("main", { class: "main", id: "konten" }, topbar, h("div", { class: "konten" }, isi));
   app.append(sidebar, main);
   root.replaceChildren(app);
@@ -1416,15 +1597,24 @@ function render() {
     ruteSebelum = kunci;
   }
   document.title = (($("#judul-halaman") || {}).textContent || "PahamKerja") + " · PahamKerja";
+  if (tur) posisikanTur();
+  else {
+    const kunciTur = pemilik ? "pemilik" : "karyawan";
+    if (!(S.turSelesai || {})[kunciTur] && !turDitawarkan[kunciTur] && ((pemilik && hal === "beranda") || (!pemilik && hal === "saya"))) {
+      turDitawarkan[kunciTur] = true;
+      setTimeout(() => { if (!tur && S && rute()[0] !== "masuk") mulaiTur(kunciTur); }, 450);
+    }
+  }
 }
 function bukaMenu() {
   const app = $(".app"); if (!app) return;
+  const sb = $("#sidebar"); if (sb && tur) sb.addEventListener("transitionend", posisikanTur, { once: true });
   app.classList.add("menu-buka");
   if (!$(".tirai")) app.append(h("div", { class: "tirai", onclick: tutupMenu }));
   const a = $("#sidebar a"); if (a) a.focus();
 }
 function tutupMenu() { const app = $(".app"); if (!app) return; app.classList.remove("menu-buka"); const t = $(".tirai"); if (t) t.remove(); }
-document.addEventListener("keydown", e => { if (e.key === "Escape") tutupMenu(); });
+document.addEventListener("keydown", e => { if (e.key === "Escape" && !tur) tutupMenu(); });
 
 /* =====================================================================
    WIZARD AWAL
@@ -1442,33 +1632,37 @@ function halamanWizard() {
       h("div", { class: "pilihan" },
         h("button", { type: "button", onclick: () => mulaiContoh("kafe") }, h("span", { class: "ik" }, "☕"), h("b", null, "Coba contoh: Kedai Kopi"), h("span", null, "Lengkap dengan 3 karyawan, SOP, kuis, dan laporan.")),
         h("button", { type: "button", onclick: () => mulaiContoh("olshop") }, h("span", { class: "ik" }, "📦"), h("b", null, "Coba contoh: Online Shop"), h("span", null, "Admin CS dan staf packing.")),
-        h("button", { type: "button", onclick: () => { wz.langkah = 1; render(); } }, h("span", { class: "ik" }, "🚀"), h("b", null, "Siapkan usaha saya"), h("span", null, "Pilih jenis usaha, templat SOP langsung tersedia."))
+        h("button", { type: "button", onclick: () => { wz.langkah = 1; render(); } }, h("span", { class: "ik" }, "🚀"), h("b", null, "Siapkan usaha saya"), h("span", null, "Versi demo di browser ini, tanpa akun.")),
+        h("button", { type: "button", onclick: () => { location.hash = "#/masuk"; } }, h("span", { class: "ik" }, "🔑"), h("b", null, "Masuk ke akun usaha"), h("span", null, "Sudah punya tautan masuk dari penyedia PahamKerja."))
       )
     );
   } else if (wz.langkah === 1) {
     kartu.append(
-      tombol("Kembali", { jenis: "btn-hantu btn-kecil", ikon: "kiri", klik: () => { wz.langkah = 0; render(); } }),
-      h("h1", { tabindex: "-1", style: "margin-top:10px" }, "Jenis usahamu apa?"),
-      h("p", { class: "redup", style: "margin:6px 0 18px" }, "Kami siapkan templat SOP yang cocok. Kamu tinggal menyesuaikan."),
+      wz.akun ? h("p", { class: "info hijau", style: "margin-bottom:6px" }, "Akun sudah aktif. Satu langkah lagi: pilih jenis usaha agar contoh SOP yang cocok langsung tersedia.") : tombol("Kembali", { jenis: "btn-hantu btn-kecil", ikon: "kiri", klik: () => { wz.langkah = 0; render(); } }),
+      h("h1", { tabindex: "-1", style: "margin-top:10px" }, "Jenis usaha Anda apa?"),
+      h("p", { class: "redup", style: "margin:6px 0 18px" }, "Kami siapkan contoh SOP yang cocok. Anda tinggal menyesuaikan."),
       h("div", { class: "pilihan" },
         Object.entries(INDUSTRI).map(([k, v]) => h("button", { type: "button", onclick: () => { wz.jenis = k; wz.langkah = 2; render(); } }, h("span", { class: "ik" }, v.ikon), h("b", null, v.nama), h("span", null, TEMPLAT.filter(t => t.industri === k).length + " templat SOP"))),
         h("button", { type: "button", onclick: () => { wz.jenis = "lainnya"; wz.langkah = 2; render(); } }, h("span", { class: "ik" }, "✏️"), h("b", null, "Lainnya"), h("span", null, "Mulai kosong, susun SOP sendiri."))
       )
     );
   } else {
-    const nama = h("input", { class: "input", id: "wz-nama", required: true, maxlength: "80", placeholder: "Contoh: Warung Bu Sari" });
+    const nama = h("input", { class: "input", id: "wz-nama", required: true, maxlength: "80", placeholder: "Contoh: Warung Bu Sari", value: wz.akun && S ? S.usaha.nama || "" : "" });
     const kota = h("input", { class: "input", id: "wz-kota", maxlength: "60", placeholder: "Contoh: Yogyakarta" });
     const peran = h("input", { class: "input", id: "wz-peran", maxlength: "60", value: PERAN_AWAL[wz.jenis] || "Karyawan" });
     const galat = h("p", { class: "info merah", hidden: true, role: "alert" });
     kartu.append(
       tombol("Kembali", { jenis: "btn-hantu btn-kecil", ikon: "kiri", klik: () => { wz.langkah = 1; render(); } }),
-      h("h1", { tabindex: "-1", style: "margin:10px 0 18px" }, "Sedikit tentang usahamu"),
-      field("Nama usaha", nama), field("Kota", kota), field("Posisi karyawan pertama", peran, "Bisa ditambah atau diubah nanti di menu Tim & Peran."),
+      h("h1", { tabindex: "-1", style: "margin:10px 0 18px" }, "Sedikit tentang usaha Anda"),
+      field("Nama usaha", nama), field("Kota", kota), field("Posisi karyawan pertama", peran, "Contoh: Kasir, Barista, Admin. Bisa ditambah nanti di menu Karyawan & Posisi."),
       galat,
       tombol("Mulai pakai PahamKerja", { jenis: "btn-utama", besar: true, lebar: true, ikon: "kanan", klik: () => {
         if (!nama.value.trim()) { galat.textContent = "Isi nama usaha dulu."; galat.hidden = false; nama.focus(); return; }
-        S = buatUsahaBaru(wz.jenis, nama.value.trim(), kota.value.trim(), peran.value.trim());
-        simpan(true); wz = { langkah: 0, jenis: null }; pergi("beranda");
+        const baru = buatUsahaBaru(wz.jenis, nama.value.trim(), kota.value.trim(), peran.value.trim());
+        if (wz.akun && S) {
+          S.usaha = tandai(baru.usaha); S.sop = baru.sop; S.peran = baru.peran.map(tandai);
+          wz = { langkah: 0, jenis: null }; simpan(); sinkron(true); location.hash = "#/beranda";
+        } else { S = baru; simpan(true); wz = { langkah: 0, jenis: null }; pergi("beranda"); }
         toast("Usaha siap. Ikuti langkah memulai di beranda.");
       } })
     );
@@ -1490,7 +1684,7 @@ HALAMAN.beranda = () => {
   const siap = ring.filter(x => x.r.kode === "siap").length;
   const langkah = [
     { j: "Siapkan SOP", t: "Tempel catatan, rekam suara, atau pakai templat siap pakai.", ok: terbit > 0, aksi: tautan("Buat SOP", "sop/baru", { kecil: true, jenis: "btn-lembut" }) },
-    { j: "Atur jalur pelatihan tiap posisi", t: "Pilih SOP yang wajib dipelajari tiap peran, beserta urutannya.", ok: S.peran.some(p => p.jalur.length), aksi: tautan("Atur peran", "tim/peran", { kecil: true, jenis: "btn-lembut" }) },
+    { j: "Pilih SOP wajib untuk tiap posisi", t: "Contoh: Kasir wajib mempelajari SOP Tutup Kasir.", ok: S.peran.some(p => p.jalur.length), aksi: tautan("Atur posisi", "tim/peran", { kecil: true, jenis: "btn-lembut" }) },
     { j: "Tambahkan karyawan", t: "Setiap karyawan mendapat kode undangan pribadi.", ok: S.orang.length > 0, aksi: tautan("Tambah", "tim", { kecil: true, jenis: "btn-lembut" }) },
     { j: "Hubungkan Telegram atau WhatsApp", t: "Karyawan belajar, ikut kuis, dan bertanya langsung dari HP.", ok: !!S.pengaturan.server.status, aksi: tautan("Hubungkan", "hubungkan", { kecil: true, jenis: "btn-lembut" }) }
   ];
@@ -1508,16 +1702,16 @@ HALAMAN.beranda = () => {
       h("div", { class: "kartu stat" }, h("div", { class: "angka" }, siap + " / " + S.orang.length), h("div", { class: "label" }, "Siap dilepas mandiri"))
     ),
     h("div", { class: "grid grid-2", style: "margin-top:16px" },
-      h("section", { class: "kartu" },
+      h("section", { class: "kartu", "data-tur": "mulai" },
         h("div", { class: "kartu-kepala" }, h("div", null, h("h2", null, "Mulai dalam 4 langkah"), h("p", null, beres + " dari 4 selesai")), lencana(beres === 4 ? "Lengkap" : "Berjalan", beres === 4 ? "hijau" : "biru")),
         batang(beres * 25, beres === 4 ? "hijau" : ""),
         h("ol", { class: "mulai", style: "margin-top:8px" }, langkah.map((x, i) => h("li", { class: x.ok ? "beres" : "" }, h("span", { class: "no", "aria-hidden": "true" }, x.ok ? "✓" : i + 1), h("div", { class: "tumbuh" }, h("h3", null, x.j, x.ok ? h("span", { class: "sr-only" }, " (selesai)") : null), h("p", { class: "redup" }, x.t)), x.ok ? null : x.aksi)))
       ),
-      h("section", { class: "kartu" },
+      h("section", { class: "kartu", "data-tur": "perhatian" },
         h("div", { class: "kartu-kepala" }, h("div", null, h("h2", null, "Perlu perhatian"), h("p", null, "Karyawan yang tertinggal atau nilainya rendah.")), tautan("Lihat laporan", "laporan", { kecil: true })),
         perhatian.length
           ? h("ul", { class: "daftar" }, perhatian.slice(0, 5).map(({ o, r }) => h("li", null, h("span", { class: "avatar", "aria-hidden": "true" }, inisial(o.nama)), h("div", { class: "tumbuh" }, h("b", null, o.nama), h("div", { class: "redup kecil" }, (peranById(o.peranId) || {}).nama || "-", " · ", r.persen + "% selesai")), lencana(r.label, r.warna), tautan("Lihat", "tim/" + o.id, { kecil: true, jenis: "btn-hantu" }))))
-          : kosong("🎉", "Semua aman", S.orang.length ? "Tidak ada karyawan yang tertinggal saat ini." : "Belum ada karyawan. Tambahkan di menu Tim & Peran.")
+          : kosong("🎉", "Semua aman", S.orang.length ? "Tidak ada karyawan yang tertinggal saat ini." : "Belum ada karyawan. Tambahkan di menu Karyawan & Posisi.")
       )
     ),
     h("section", { class: "kartu", style: "margin-top:16px" },
@@ -1584,7 +1778,7 @@ function halamanSopDetail(id) {
   const orang = orangUntukSop(s.id);
   const terbitkan = () => { s.status = s.status === "terbit" ? "draf" : "terbit"; s.diperbarui = Date.now(); simpan(); render(); toast(s.status === "terbit" ? "SOP diterbitkan. Karyawan di peran terkait bisa mempelajarinya." : "SOP dijadikan draf dan disembunyikan dari karyawan."); };
   const duplikat = () => { const c = klon(s); c.id = uid("sop"); c.judul += " (salinan)"; c.status = "draf"; c.versi = 1; c.dibuat = c.diperbarui = Date.now(); S.sop.push(c); simpan(); pergi("sop/" + c.id + "/ubah"); };
-  const hapus = async () => { if (!(await konfirmasi("Hapus SOP ini?", "\"" + s.judul + "\" akan dihapus beserta progres karyawan untuk SOP ini.", "Hapus", true))) return; S.sop = S.sop.filter(x => x.id !== s.id); S.peran.forEach(p => { p.jalur = p.jalur.filter(x => x !== s.id); }); Object.keys(S.progres).forEach(k => { if (k.endsWith("|" + s.id)) delete S.progres[k]; }); simpan(); pergi("sop"); toast("SOP dihapus."); };
+  const hapus = async () => { if (!(await konfirmasi("Hapus SOP ini?", "\"" + s.judul + "\" akan dihapus beserta progres karyawan untuk SOP ini.", "Hapus", true))) return; S.sop = S.sop.filter(x => x.id !== s.id); catatHapus("sop", s.id); S.peran.forEach(p => { if (p.jalur.includes(s.id)) { p.jalur = p.jalur.filter(x => x !== s.id); tandai(p); } }); Object.keys(S.progres).forEach(k => { if (k.endsWith("|" + s.id)) delete S.progres[k]; }); simpan(); pergi("sop"); toast("SOP dihapus."); };
   return h("div", null,
     kembali("Semua SOP", "sop"),
     kepala(s.judul, null,
@@ -1613,11 +1807,11 @@ function halamanSopDetail(id) {
       ),
       h("div", { class: "tumpuk" },
         h("section", { class: "kartu" }, h("h2", { style: "margin-bottom:10px" }, "Ditugaskan ke"),
-          peranUntukSop(s.id).length ? h("div", { class: "baris-lencana" }, peranUntukSop(s.id).map(p => lencana(p.nama, "biru"))) : h("p", { class: "redup" }, "Belum masuk jalur pelatihan peran mana pun."),
-          h("div", { style: "margin-top:10px" }, tautan("Atur jalur pelatihan", "tim/peran", { kecil: true }))),
+          peranUntukSop(s.id).length ? h("div", { class: "baris-lencana" }, peranUntukSop(s.id).map(p => lencana(p.nama, "biru"))) : h("p", { class: "redup" }, "Belum diwajibkan untuk posisi mana pun."),
+          h("div", { style: "margin-top:10px" }, tautan("Atur SOP wajib", "tim/peran", { kecil: true }))),
         h("section", { class: "kartu" }, h("h2", { style: "margin-bottom:6px" }, "Status karyawan"),
           orang.length ? h("ul", { class: "daftar" }, orang.map(o => { const st = statusSop(o, s); return h("li", null, h("div", { class: "tumbuh" }, h("b", null, o.nama), h("div", { class: "redup kecil" }, st.paham ? "Paham " + tgl(st.pr.pahamPada) : "Belum menandai paham", st.pr.skorKuis != null ? " · kuis " + st.pr.skorKuis + "%" : "", st.pr.skorLatihan != null ? " · latihan " + st.pr.skorLatihan : "")), st.selesai ? lencana("Selesai", "hijau") : lencana("Proses", "abu")); }))
-            : h("p", { class: "redup" }, s.status === "terbit" ? "Belum ada karyawan di peran yang mempelajari SOP ini." : "Terbitkan SOP agar karyawan bisa mempelajarinya."))
+            : h("p", { class: "redup" }, s.status === "terbit" ? "Belum ada karyawan di posisi yang mempelajari SOP ini." : "Terbitkan SOP agar karyawan bisa mempelajarinya."))
       )
     )
   );
@@ -1749,7 +1943,7 @@ function halamanSopEditor(id) {
   const skBaik = h("textarea", { class: "textarea", id: "e-baik", style: "min-height:70px", oninput: e => { sk.contohBaik = e.target.value; } }, sk.contohBaik || "");
   const skBuruk = h("textarea", { class: "textarea", id: "e-buruk", style: "min-height:70px", oninput: e => { sk.contohBuruk = e.target.value; } }, sk.contohBuruk || "");
 
-  const cekPeran = h("div", { class: "tumpuk-kecil" }, S.peran.length ? S.peran.map(p => h("label", { class: "cek" }, h("input", { type: "checkbox", checked: E.peran.includes(p.id), onchange: e => { E.peran = e.target.checked ? [...new Set([...E.peran, p.id])] : E.peran.filter(x => x !== p.id); } }), h("span", null, h("b", null, p.nama), h("span", { class: "redup kecil", style: "display:block" }, S.orang.filter(o => o.peranId === p.id).length + " karyawan")))) : h("p", { class: "redup" }, "Belum ada peran. Tambahkan di menu Tim & Peran."));
+  const cekPeran = h("div", { class: "tumpuk-kecil" }, S.peran.length ? S.peran.map(p => h("label", { class: "cek" }, h("input", { type: "checkbox", checked: E.peran.includes(p.id), onchange: e => { E.peran = e.target.checked ? [...new Set([...E.peran, p.id])] : E.peran.filter(x => x !== p.id); } }), h("span", null, h("b", null, p.nama), h("span", { class: "redup kecil", style: "display:block" }, S.orang.filter(o => o.peranId === p.id).length + " karyawan")))) : h("p", { class: "redup" }, "Belum ada posisi. Tambahkan di menu Karyawan & Posisi."));
   const galat = h("div", { class: "info merah", role: "alert", hidden: true });
 
   function simpanEditor(terbit) {
@@ -1774,8 +1968,8 @@ function halamanSopEditor(id) {
     }
     S.peran.forEach(p => {
       const ada = p.jalur.includes(s.id), mau = E.peran.includes(p.id);
-      if (mau && !ada) p.jalur.push(s.id);
-      if (!mau && ada) p.jalur = p.jalur.filter(x => x !== s.id);
+      if (mau && !ada) { p.jalur.push(s.id); tandai(p); }
+      if (!mau && ada) { p.jalur = p.jalur.filter(x => x !== s.id); tandai(p); }
     });
     simpan(); editor = null; pergi("sop/" + s.id);
     toast(s.status === "terbit" ? "SOP disimpan dan terbit." : "SOP disimpan sebagai draf.");
@@ -1799,7 +1993,7 @@ function halamanSopEditor(id) {
           h("div", { class: "baris-field" }, field("Contoh jawaban baik", skBaik), field("Contoh jawaban buruk", skBuruk)))
       ),
       h("div", { class: "tumpuk lengket" },
-        h("section", { class: "kartu" }, h("h2", { style: "margin-bottom:10px" }, "Tugaskan ke peran"), cekPeran),
+        h("section", { class: "kartu" }, h("h2", { style: "margin-bottom:4px" }, "Wajib dipelajari oleh"), h("p", { class: "redup kecil", style: "margin-bottom:10px" }, "Centang posisi yang harus mempelajari SOP ini."), cekPeran),
         h("section", { class: "kartu" }, galat,
           tombol("Simpan dan terbitkan", { jenis: "btn-utama", lebar: true, ikon: "cek", klik: () => simpanEditor(true) }),
           h("div", { style: "height:8px" }),
@@ -1841,16 +2035,16 @@ HALAMAN.templat = () => {
 HALAMAN.tim = r => {
   if (r[1] && r[1] !== "peran") return halamanOrang(r[1]);
   const tab = r[1] === "peran" ? "peran" : "karyawan";
-  const tabs = h("div", { class: "segmen", style: "margin-bottom:16px" }, h("a", { href: "#/tim", "aria-current": tab === "karyawan" ? "page" : null }, "Karyawan (" + S.orang.length + ")"), h("a", { href: "#/tim/peran", "aria-current": tab === "peran" ? "page" : null }, "Peran & jalur pelatihan (" + S.peran.length + ")"));
-  if (tab === "peran") return h("div", null, kepala("Tim & Peran", "Setiap peran punya jalur pelatihan: daftar SOP yang wajib dipelajari secara berurutan.", tombol("Tambah peran", { jenis: "btn-utama", ikon: "plus", klik: () => formPeran() })), tabs, daftarPeran());
+  const tabs = h("div", { class: "segmen", style: "margin-bottom:16px" }, h("a", { href: "#/tim", "aria-current": tab === "karyawan" ? "page" : null }, "Karyawan (" + S.orang.length + ")"), h("a", { href: "#/tim/peran", "aria-current": tab === "peran" ? "page" : null }, "Posisi & SOP wajib (" + S.peran.length + ")"));
+  if (tab === "peran") return h("div", null, kepala("Karyawan & Posisi", "Setiap posisi punya daftar SOP yang wajib dipelajari, berurutan dari atas ke bawah.", tombol("Tambah posisi", { jenis: "btn-utama", ikon: "plus", klik: () => formPeran() })), tabs, daftarPeran());
   return h("div", null,
-    kepala("Tim & Peran", "Pantau progres pelatihan setiap karyawan baru.", tombol("Tambah karyawan", { jenis: "btn-utama", ikon: "plus", klik: () => formOrang() })),
+    kepala("Karyawan & Posisi", "Pantau progres belajar setiap karyawan baru.", tombol("Tambah karyawan", { jenis: "btn-utama", ikon: "plus", klik: () => formOrang() })),
     tabs,
     S.orang.length ? h("section", { class: "kartu" }, h("ul", { class: "daftar" }, S.orang.map(o => {
       const r2 = ringkas(o);
       return h("li", { style: "flex-wrap:wrap" },
         h("span", { class: "avatar", "aria-hidden": "true" }, inisial(o.nama)),
-        h("div", { class: "tumbuh", style: "min-width:160px" }, h("b", null, o.nama), h("div", { class: "redup kecil" }, ((peranById(o.peranId) || {}).nama || "Tanpa peran") + " · target " + tgl(o.target))),
+        h("div", { class: "tumbuh", style: "min-width:160px" }, h("b", null, o.nama), h("div", { class: "redup kecil" }, ((peranById(o.peranId) || {}).nama || "Tanpa posisi") + " · target " + tgl(o.target))),
         h("div", { style: "flex:1 1 160px;min-width:140px" }, h("div", { class: "redup kecil", style: "margin-bottom:4px" }, r2.persen + "% · " + r2.selesai + "/" + r2.jalur.length + " SOP"), batang(r2.persen, warnaBatang(r2.warna))),
         lencana(r2.label, r2.warna),
         tautan("Detail", "tim/" + o.id, { kecil: true }));
@@ -1858,7 +2052,7 @@ HALAMAN.tim = r => {
   );
 };
 function formOrang(o) {
-  if (!S.peran.length) { toast("Buat peran dulu di tab Peran & jalur pelatihan."); pergi("tim/peran"); return; }
+  if (!S.peran.length) { toast("Buat posisi dulu di tab Posisi & SOP wajib."); pergi("tim/peran"); return; }
   const baru = !o;
   const nama = h("input", { class: "input", id: "f-nama", maxlength: "60", value: o ? o.nama : "" });
   const peran = h("select", { class: "select", id: "f-peran" }, S.peran.map(p => h("option", { value: p.id }, p.nama)));
@@ -1866,11 +2060,11 @@ function formOrang(o) {
   const mulai = h("input", { class: "input", id: "f-mulai", type: "date", value: isoTgl(o ? o.mulai : Date.now()) });
   const target = h("input", { class: "input", id: "f-target", type: "date", value: isoTgl(o ? o.target : Date.now() + 7 * HARI) });
   const galat = h("p", { class: "info merah", hidden: true, role: "alert" });
-  modal({ judul: baru ? "Tambah karyawan" : "Ubah data karyawan", isi: h("div", null, field("Nama lengkap", nama), field("Peran", peran, "Menentukan SOP yang harus dipelajari."), h("div", { class: "baris-field" }, field("Mulai bekerja", mulai), field("Target siap mandiri", target)), galat),
+  modal({ judul: baru ? "Tambah karyawan" : "Ubah data karyawan", isi: h("div", null, field("Nama lengkap", nama), field("Posisi", peran, "Menentukan SOP yang harus dipelajari."), h("div", { class: "baris-field" }, field("Mulai bekerja", mulai), field("Target siap mandiri", target)), galat),
     aksi: [{ label: "Batal" }, { label: baru ? "Tambah" : "Simpan", jenis: "btn-utama", klik: () => {
       if (!nama.value.trim()) { galat.textContent = "Isi nama karyawan."; galat.hidden = false; nama.focus(); return false; }
-      if (baru) { const b = { id: uid("o"), nama: nama.value.trim(), peranId: peran.value, mulai: dariIso(mulai.value) || Date.now(), target: dariIso(target.value), kode: kodeUndangan(), kontak: {} }; S.orang.push(b); simpan(); pergi("tim/" + b.id); toast("Karyawan ditambahkan. Bagikan kode undangannya."); }
-      else { Object.assign(o, { nama: nama.value.trim(), peranId: peran.value, mulai: dariIso(mulai.value) || o.mulai, target: dariIso(target.value) }); simpan(); render(); toast("Data karyawan disimpan."); }
+      if (baru) { const b = { id: uid("o"), nama: nama.value.trim(), peranId: peran.value, mulai: dariIso(mulai.value) || Date.now(), target: dariIso(target.value), kode: kodeUndangan(), kontak: {}, diperbarui: Date.now() }; S.orang.push(b); simpan(); pergi("tim/" + b.id); toast("Karyawan ditambahkan. Bagikan kode undangannya."); }
+      else { Object.assign(o, { nama: nama.value.trim(), peranId: peran.value, mulai: dariIso(mulai.value) || o.mulai, target: dariIso(target.value), diperbarui: Date.now() }); simpan(); render(); toast("Data karyawan disimpan."); }
     } }] });
   requestAnimationFrame(() => nama.focus());
 }
@@ -1885,10 +2079,10 @@ function halamanOrang(id) {
   const o = orangById(id);
   if (!o) return h("div", null, kembali("Tim", "tim"), kosong("🔎", "Karyawan tidak ditemukan", ""));
   const r = ringkas(o), tg = linkTelegram(o), k = o.kontak || {};
-  const hapus = async () => { if (!(await konfirmasi("Hapus karyawan?", o.nama + " dan seluruh progresnya akan dihapus.", "Hapus", true))) return; S.orang = S.orang.filter(x => x.id !== o.id); Object.keys(S.progres).forEach(x => { if (x.startsWith(o.id + "|")) delete S.progres[x]; }); delete S.chat[o.id]; simpan(); pergi("tim"); toast("Karyawan dihapus."); };
+  const hapus = async () => { if (!(await konfirmasi("Hapus karyawan?", o.nama + " dan seluruh progresnya akan dihapus.", "Hapus", true))) return; S.orang = S.orang.filter(x => x.id !== o.id); catatHapus("orang", o.id); Object.keys(S.progres).forEach(x => { if (x.startsWith(o.id + "|")) delete S.progres[x]; }); delete S.chat[o.id]; simpan(); pergi("tim"); toast("Karyawan dihapus."); };
   return h("div", null,
     kembali("Semua karyawan", "tim"),
-    kepala(o.nama, ((peranById(o.peranId) || {}).nama || "Tanpa peran") + " · mulai " + tgl(o.mulai) + " · target " + tgl(o.target),
+    kepala(o.nama, ((peranById(o.peranId) || {}).nama || "Tanpa posisi") + " · mulai " + tgl(o.mulai) + " · target " + tgl(o.target),
       tombol("Lihat sebagai " + o.nama.split(" ")[0], { ikon: "mata", jenis: "btn-lembut", klik: () => { S.viewer = o.id; simpan(true); pergi("saya"); } }),
       tombol("Ubah", { ikon: "ubah", klik: () => formOrang(o) }),
       tombol("Hapus", { ikon: "hapus", jenis: "btn-bahaya", klik: hapus })),
@@ -1904,7 +2098,7 @@ function halamanOrang(id) {
           r.jalur.length ? h("div", { class: "tabel-bungkus" }, h("table", null,
             h("thead", null, h("tr", null, h("th", null, "SOP"), h("th", null, "Paham"), h("th", null, "Kuis"), h("th", null, "Latihan"), h("th", null, "Status"))),
             h("tbody", null, r.jalur.map(s => { const st = statusSop(o, s); return h("tr", null, h("td", null, h("a", { href: "#/sop/" + s.id }, s.judul)), h("td", null, st.paham ? tgl(st.pr.pahamPada) : "-"), h("td", null, !st.adaKuis ? "tidak ada" : st.pr.skorKuis != null ? st.pr.skorKuis + "%" + (st.pr.percobaanKuis > 1 ? " (" + st.pr.percobaanKuis + "x)" : "") : "-"), h("td", null, !st.adaLatihan ? "tidak ada" : st.pr.skorLatihan != null ? String(st.pr.skorLatihan) : "-"), h("td", null, st.selesai ? lencana("Selesai", "hijau") : (st.pr.skorKuis != null && st.pr.skorKuis < 60) || (st.pr.skorLatihan != null && st.pr.skorLatihan < 60) ? lencana("Perlu dampingan", "merah") : lencana("Proses", "abu"))); }))
-          )) : kosong("🧭", "Belum ada jalur", "Peran karyawan ini belum punya SOP terbit.", tautan("Atur peran", "tim/peran", { kecil: true })))
+          )) : kosong("🧭", "Belum ada jalur", "Posisi karyawan ini belum punya SOP terbit.", tautan("Atur posisi", "tim/peran", { kecil: true })))
       ),
       h("div", { class: "tumpuk" },
         h("section", { class: "kartu" }, h("h2", { style: "margin-bottom:6px" }, "Undangan"), h("p", { class: "redup", style: "margin-bottom:12px" }, "Karyawan memakai kode ini untuk masuk ke bot Telegram atau WhatsApp."),
@@ -1918,37 +2112,37 @@ function halamanOrang(id) {
         h("section", { class: "kartu" }, h("h2", { style: "margin-bottom:10px" }, "Lainnya"),
           tombol("Atur ulang progres", { lebar: true, klik: async () => { if (!(await konfirmasi("Atur ulang progres?", "Semua tanda paham, nilai kuis, dan latihan " + o.nama + " akan dihapus.", "Atur ulang", true))) return; Object.keys(S.progres).forEach(x => { if (x.startsWith(o.id + "|")) delete S.progres[x]; }); simpan(); render(); toast("Progres diatur ulang."); } }),
           h("div", { style: "height:8px" }),
-          tombol("Buat kode undangan baru", { lebar: true, klik: () => { o.kode = kodeUndangan(); simpan(); render(); toast("Kode baru dibuat. Kode lama tidak berlaku setelah sinkron."); } }))
+          tombol("Buat kode undangan baru", { lebar: true, klik: () => { o.kode = kodeUndangan(); tandai(o); simpan(); render(); toast("Kode baru dibuat. Kode lama tidak berlaku lagi."); } }))
       )
     )
   );
 }
 function formPeran(p) {
   const nama = h("input", { class: "input", id: "f-pnama", maxlength: "60", value: p ? p.nama : "" });
-  modal({ judul: p ? "Ubah nama peran" : "Tambah peran", isi: field("Nama peran", nama, "Contoh: Barista, Kasir, Admin CS."), aksi: [{ label: "Batal" }, { label: "Simpan", jenis: "btn-utama", klik: () => {
+  modal({ judul: p ? "Ubah nama posisi" : "Tambah posisi", isi: field("Nama posisi", nama, "Contoh: Barista, Kasir, Admin CS."), aksi: [{ label: "Batal" }, { label: "Simpan", jenis: "btn-utama", klik: () => {
     if (!nama.value.trim()) { nama.focus(); return false; }
-    if (p) p.nama = nama.value.trim(); else S.peran.push({ id: uid("r"), nama: nama.value.trim(), jalur: [] });
+    if (p) { p.nama = nama.value.trim(); tandai(p); } else S.peran.push({ id: uid("r"), nama: nama.value.trim(), jalur: [], diperbarui: Date.now() });
     simpan(); render();
   } }] });
   requestAnimationFrame(() => nama.focus());
 }
 function daftarPeran() {
-  if (!S.peran.length) return h("section", { class: "kartu" }, kosong("🧭", "Belum ada peran", "Buat peran seperti Barista atau Kasir, lalu pilih SOP yang wajib dipelajari.", tombol("Tambah peran", { jenis: "btn-utama", klik: () => formPeran() })));
+  if (!S.peran.length) return h("section", { class: "kartu" }, kosong("🧭", "Belum ada posisi", "Buat posisi seperti Barista atau Kasir, lalu pilih SOP yang wajib dipelajari.", tombol("Tambah posisi", { jenis: "btn-utama", klik: () => formPeran() })));
   return h("div", { class: "grid grid-2" }, S.peran.map(p => {
     const sisa = S.sop.filter(s => !p.jalur.includes(s.id));
     const pilih = h("select", { class: "select", "aria-label": "Tambah SOP ke jalur " + p.nama }, h("option", { value: "" }, "Tambah SOP ke jalur..."), sisa.map(s => h("option", { value: s.id }, s.judul + (s.status === "draf" ? " (draf)" : ""))));
-    pilih.addEventListener("change", () => { if (!pilih.value) return; p.jalur.push(pilih.value); simpan(); render(); });
+    pilih.addEventListener("change", () => { if (!pilih.value) return; p.jalur.push(pilih.value); tandai(p); simpan(); render(); });
     const jumlah = S.orang.filter(o => o.peranId === p.id).length;
     return h("section", { class: "kartu" },
       h("div", { class: "kartu-kepala" }, h("div", null, h("h2", null, p.nama), h("p", null, jumlah + " karyawan · " + p.jalur.length + " SOP di jalur")),
-        h("div", { style: "display:flex;gap:4px" }, tombol("", { jenis: "btn-hantu btn-ikon", ikon: "ubah", aria: "Ubah nama " + p.nama, klik: () => formPeran(p) }),
-          tombol("", { jenis: "btn-hantu btn-ikon", ikon: "hapus", aria: "Hapus peran " + p.nama, klik: async () => { if (jumlah) { toast("Pindahkan dulu " + jumlah + " karyawan dari peran ini."); return; } if (await konfirmasi("Hapus peran?", "Peran " + p.nama + " akan dihapus. SOP-nya tetap ada.", "Hapus", true)) { S.peran = S.peran.filter(x => x.id !== p.id); simpan(); render(); } } }))),
+        h("div", { style: "display:flex;gap:4px" }, tombol("", { jenis: "btn-hantu btn-ikon", ikon: "ubah", aria: "Ubah nama posisi " + p.nama, klik: () => formPeran(p) }),
+          tombol("", { jenis: "btn-hantu btn-ikon", ikon: "hapus", aria: "Hapus posisi " + p.nama, klik: async () => { if (jumlah) { toast("Pindahkan dulu " + jumlah + " karyawan dari posisi ini."); return; } if (await konfirmasi("Hapus posisi?", "Posisi " + p.nama + " akan dihapus. SOP-nya tetap ada.", "Hapus", true)) { S.peran = S.peran.filter(x => x.id !== p.id); catatHapus("peran", p.id); simpan(); render(); } } }))),
       p.jalur.length ? h("ol", { class: "daftar", style: "padding:0" }, p.jalur.map((sid, i) => { const s = sopById(sid); if (!s) return null; return h("li", null,
         h("span", { class: "avatar", style: "border-radius:9px;width:30px;height:30px;font-size:13px", "aria-hidden": "true" }, i + 1),
         h("div", { class: "tumbuh" }, h("a", { href: "#/sop/" + s.id, class: "tebal", style: "color:inherit" }, s.judul), s.status === "draf" ? h("div", null, lencana("Draf, belum terlihat karyawan", "kuning")) : null),
-        tombol("", { jenis: "btn-hantu btn-ikon", ikon: "atas", aria: "Naikkan " + s.judul, mati: i === 0, klik: () => { [p.jalur[i - 1], p.jalur[i]] = [p.jalur[i], p.jalur[i - 1]]; simpan(); render(); } }),
-        tombol("", { jenis: "btn-hantu btn-ikon", ikon: "bawah", aria: "Turunkan " + s.judul, mati: i === p.jalur.length - 1, klik: () => { [p.jalur[i + 1], p.jalur[i]] = [p.jalur[i], p.jalur[i + 1]]; simpan(); render(); } }),
-        tombol("", { jenis: "btn-hantu btn-ikon", ikon: "x", aria: "Keluarkan " + s.judul + " dari jalur", klik: () => { p.jalur.splice(i, 1); simpan(); render(); } })); })) : h("p", { class: "redup", style: "margin-bottom:10px" }, "Jalur masih kosong."),
+        tombol("", { jenis: "btn-hantu btn-ikon", ikon: "atas", aria: "Naikkan " + s.judul, mati: i === 0, klik: () => { [p.jalur[i - 1], p.jalur[i]] = [p.jalur[i], p.jalur[i - 1]]; tandai(p); simpan(); render(); } }),
+        tombol("", { jenis: "btn-hantu btn-ikon", ikon: "bawah", aria: "Turunkan " + s.judul, mati: i === p.jalur.length - 1, klik: () => { [p.jalur[i + 1], p.jalur[i]] = [p.jalur[i], p.jalur[i + 1]]; tandai(p); simpan(); render(); } }),
+        tombol("", { jenis: "btn-hantu btn-ikon", ikon: "x", aria: "Keluarkan " + s.judul + " dari jalur", klik: () => { p.jalur.splice(i, 1); tandai(p); simpan(); render(); } })); })) : h("p", { class: "redup", style: "margin-bottom:10px" }, "Jalur masih kosong."),
       sisa.length ? h("div", { style: "margin-top:10px" }, pilih) : null);
   }));
 }
@@ -2001,6 +2195,27 @@ HALAMAN.laporan = () => {
 };
 
 /* ---------- Telegram & WhatsApp ---------- */
+function kartuAkunServer(bot, wa, status) {
+  const sv = S.pengaturan.server;
+  const cek = tombol("Periksa ulang", { ikon: "segar", klik: async () => {
+    cek.disabled = true;
+    try {
+      const r = await panggilServer({ action: "ping" });
+      if (!r || !r.ok) throw new Error((r && r.pesan) || "Server tidak menjawab.");
+      sv.status = { ai: !!r.ai, model: r.model || "", telegram: !!r.telegram, botUsername: r.botUsername || "", whatsapp: !!r.whatsapp, versi: r.versi };
+      if (r.botUsername) sv.botUsername = r.botUsername;
+      simpan(true); render(); toast("Status diperbarui.");
+    } catch (e) { toast(e.message); } finally { cek.disabled = false; }
+  } });
+  return h("section", { class: "kartu" },
+    h("div", { class: "kartu-kepala" }, h("div", null, h("h2", null, "Koneksi akun"), h("p", null, "Akun usaha Anda sudah terhubung ke server. Data tersimpan otomatis.")), lencana("Terhubung", "hijau")),
+    status,
+    h("div", { class: "baris-field", style: "margin-top:14px" }, field("Username bot Telegram", bot, "Terisi otomatis bila bot sudah dipasang penyedia."), field("Nomor WhatsApp bot (opsional)", wa)),
+    h("div", { style: "display:flex;gap:8px;flex-wrap:wrap" },
+      tombol("Simpan", { jenis: "btn-utama", klik: () => { sv.botUsername = bot.value.trim().replace(/^@/, ""); sv.waNomor = wa.value.trim(); simpan(true); render(); toast("Tersimpan."); } }),
+      cek, tombol("Simpan ke server sekarang", { klik: () => sinkron(false) })),
+    h("details", { style: "margin-top:14px" }, h("summary", { class: "redup kecil", style: "cursor:pointer" }, "Detail teknis"), h("p", { class: "redup kecil", style: "margin-top:6px;overflow-wrap:anywhere" }, "Alamat server: " + sv.url)));
+}
 HALAMAN.hubungkan = () => {
   const sv = S.pengaturan.server;
   const url = h("input", { class: "input", id: "sv-url", type: "url", placeholder: "https://script.google.com/macros/s/.../exec", value: sv.url });
@@ -2034,12 +2249,13 @@ HALAMAN.hubungkan = () => {
     kepala("Telegram & WhatsApp", "Karyawan belajar SOP, ikut kuis, latihan kasus, dan bertanya ke Mentor langsung dari chat."),
     h("div", { class: "grid grid-samping" },
       h("div", { class: "tumpuk" },
-        h("section", { class: "kartu" },
-          h("div", { class: "kartu-kepala" }, h("div", null, h("h2", null, "1. Hubungkan server"), h("p", null, "Server gratis memakai Google Apps Script dan Google Sheet milikmu.")), st ? lencana("Terhubung", "hijau") : lencana("Belum terhubung", "abu")),
+        masukAkun() ? kartuAkunServer(bot, wa, status) : h("section", { class: "kartu" },
+          h("div", { class: "kartu-kepala" }, h("div", null, h("h2", null, "1. Hubungkan server"), h("p", null, "Untuk penyedia jasa atau pemasangan manual. Pemilik usaha cukup masuk lewat tautan dari penyedia.")), st ? lencana("Terhubung", "hijau") : lencana("Belum terhubung", "abu")),
+          h("p", { class: "info biru", style: "margin-bottom:14px" }, "Punya tautan masuk dari penyedia PahamKerja? ", h("a", { href: "#/masuk" }, "Masuk ke akun usaha"), " agar tidak perlu mengisi form ini."),
           field("URL Web App Apps Script", url, "Didapat setelah menekan Terapkan > Deployment baru di Apps Script."),
-          field("Kunci admin", kunci, "Kata sandi yang kamu tulis di ADMIN_KEY. Jangan dibagikan."),
+          field("Kunci admin", kunci, "Kata sandi yang ditulis di ADMIN_KEY. Jangan dibagikan."),
           h("div", { class: "baris-field" }, field("Username bot Telegram", bot, "Tanpa @. Dipakai untuk link undangan."), field("Nomor WhatsApp bot (opsional)", wa)),
-          h("div", { style: "display:flex;gap:8px;flex-wrap:wrap" }, tHub, st ? tombol("Sinkronkan sekarang", { klik: () => sinkron(false) }) : null, st ? tombol("Putuskan", { jenis: "btn-hantu", klik: () => { sv.status = null; simpan(true); render(); } }) : null),
+          h("div", { style: "display:flex;gap:8px;flex-wrap:wrap" }, tHub, st ? tombol("Simpan ke server sekarang", { klik: () => sinkron(false) }) : null, st ? tombol("Putuskan", { jenis: "btn-hantu", klik: () => { sv.status = null; simpan(true); render(); } }) : null),
           status),
         h("section", { class: "kartu" },
           h("div", { class: "kartu-kepala" }, h("div", null, h("h2", null, "2. Undang karyawan"), h("p", null, "Kirim pesan undangan ke WhatsApp pribadi karyawan. Mereka cukup menekan link."))),
@@ -2080,7 +2296,7 @@ HALAMAN.pengaturan = () => {
   const nama = h("input", { class: "input", id: "p-nama", maxlength: "80", value: S.usaha.nama });
   const kota = h("input", { class: "input", id: "p-kota", maxlength: "60", value: S.usaha.kota || "" });
   const mode = ["lokal", "server", "langsung"];
-  const labelMode = { lokal: ["Mode demo lokal", "Tanpa internet dan tanpa AI. Penilaian memakai daftar perilaku dan kata kunci."], server: ["AI lewat server Apps Script (disarankan)", "Kunci AI aman di server. Butuh server terhubung di menu Telegram & WhatsApp."], langsung: ["AI dengan kunci langsung", "Untuk uji cepat. Kunci tersimpan di browser ini, jangan pakai di komputer bersama."] };
+  const labelMode = { lokal: ["Tanpa AI (mode demo)", "Bisa dipakai tanpa internet. Hasil SOP dan penilaian lebih sederhana."], server: ["Pakai AI dari server (disarankan)", masukAkun() ? "AI sudah disiapkan penyedia di server akun Anda." : "Butuh server terhubung di menu Telegram & WhatsApp."], langsung: ["AI dengan API key sendiri", "Untuk uji coba teknis. Key tersimpan di browser ini, jangan dipakai di komputer bersama."] };
   const prov = h("select", { class: "select", id: "p-prov" }, h("option", { value: "gemini" }, "Google Gemini"), h("option", { value: "openai" }, "Endpoint kompatibel OpenAI (OpenRouter, Groq, dll.)"));
   prov.value = a.provider;
   const endpoint = h("input", { class: "input", id: "p-end", type: "url", placeholder: "https://.../v1/chat/completions", value: a.endpoint });
@@ -2088,7 +2304,10 @@ HALAMAN.pengaturan = () => {
   const key = h("input", { class: "input", id: "p-key", type: "password", autocomplete: "off", value: kunciAI(), placeholder: "AIza... atau sk-..." });
   const blokLangsung = h("div", { hidden: a.mode !== "langsung", style: "margin-top:12px" }, field("Penyedia", prov), field("Endpoint (khusus OpenAI-kompatibel)", endpoint), field("Nama model", model), field("API key", key));
   const pilihMode = h("fieldset", { style: "border:0;padding:0;margin:0" }, h("legend", { class: "sr-only" }, "Mesin AI"),
-    h("div", { class: "tumpuk-kecil" }, mode.map(m => h("label", { class: "cek" }, h("input", { type: "radio", name: "mode-ai", value: m, checked: a.mode === m, onchange: () => { a.mode = m; blokLangsung.hidden = m !== "langsung"; } }), h("span", null, h("b", null, labelMode[m][0]), h("span", { class: "redup kecil", style: "display:block" }, labelMode[m][1]))))));
+    h("div", { class: "tumpuk-kecil" }, (() => {
+      const opsi = m => h("label", { class: "cek" }, h("input", { type: "radio", name: "mode-ai", value: m, checked: a.mode === m, onchange: () => { a.mode = m; blokLangsung.hidden = m !== "langsung"; } }), h("span", null, h("b", null, labelMode[m][0]), h("span", { class: "redup kecil", style: "display:block" }, labelMode[m][1])));
+      return [opsi("server"), opsi("lokal"), h("details", { open: a.mode === "langsung" }, h("summary", { class: "redup kecil", style: "cursor:pointer;margin:4px 0 8px" }, "Pilihan lanjutan"), opsi("langsung"))];
+    })()));
   const fileImpor = h("input", { type: "file", accept: "application/json", hidden: true, onchange: async e => {
     const f = e.target.files[0]; if (!f) return;
     try { const d = JSON.parse(await f.text()); if (d.versi !== 3 || !Array.isArray(d.sop)) throw new Error(); S = d; simpan(true); render(); toast("Data dipulihkan."); }
@@ -2099,8 +2318,12 @@ HALAMAN.pengaturan = () => {
     kepala("Pengaturan"),
     h("div", { class: "grid grid-2", style: "align-items:start" },
       h("div", { class: "tumpuk" },
+        masukAkun() ? h("section", { class: "kartu" }, h("h2", { style: "margin-bottom:6px" }, "Akun"), h("p", { class: "redup", style: "margin-bottom:12px" }, "Anda masuk sebagai pemilik " + (S.usaha.nama || "usaha") + ". Data tersimpan di server dan bisa dibuka dari perangkat lain."),
+          h("div", { style: "display:flex;gap:8px;flex-wrap:wrap" }, tombol("Ganti password", { klik: modalGantiPassword }), tombol("Keluar", { ikon: "keluar", jenis: "btn-bahaya", klik: keluarAkun }))) : null,
         h("section", { class: "kartu" }, h("h2", { style: "margin-bottom:14px" }, "Profil usaha"), field("Nama usaha", nama), field("Kota", kota),
-          tombol("Simpan profil", { jenis: "btn-utama", klik: () => { if (!nama.value.trim()) return nama.focus(); S.usaha.nama = nama.value.trim(); S.usaha.kota = kota.value.trim(); simpan(); render(); toast("Profil disimpan."); } })),
+          tombol("Simpan profil", { jenis: "btn-utama", klik: () => { if (!nama.value.trim()) return nama.focus(); S.usaha.nama = nama.value.trim(); S.usaha.kota = kota.value.trim(); tandai(S.usaha); simpan(); render(); toast("Profil disimpan."); } })),
+        h("section", { class: "kartu" }, h("h2", { style: "margin-bottom:6px" }, "Panduan"), h("p", { class: "redup", style: "margin-bottom:12px" }, "Ulangi tur pengenalan aplikasi."),
+          h("div", { style: "display:flex;gap:8px;flex-wrap:wrap" }, tombol("Tur untuk pemilik", { ikon: "tanya", klik: () => mulaiTur("pemilik") }), S.orang.length ? tombol("Tur tampilan karyawan", { klik: () => { S.viewer = S.orang[0].id; simpan(true); turDitawarkan.karyawan = true; pergi("saya"); setTimeout(() => mulaiTur("karyawan"), 200); } }) : null)),
         h("section", { class: "kartu" }, h("h2", { style: "margin-bottom:14px" }, "Tampilan"),
           h("div", { class: "segmen", role: "group", "aria-label": "Tema" }, [["sistem", "Ikuti sistem"], ["light", "Terang"], ["dark", "Gelap"]].map(([v, l]) => h("button", { type: "button", "aria-pressed": String(tema === v), onclick: () => { if (v === "sistem") { document.documentElement.removeAttribute("data-theme"); try { localStorage.removeItem("pahamkerja_tema"); } catch (e) {} } else { document.documentElement.setAttribute("data-theme", v); try { localStorage.setItem("pahamkerja_tema", v); } catch (e) {} } render(); } }, l))))),
       h("div", { class: "tumpuk" },
@@ -2117,15 +2340,15 @@ HALAMAN.pengaturan = () => {
             try { if (modeAI() === "lokal") throw new Error("AI belum siap. Pilih mode dan lengkapi datanya."); const o = await tanyaAI('Balas JSON {"ok":true}.', "Tes."); toast(o && o.ok ? "AI terhubung." : "AI menjawab, tetapi formatnya tidak sesuai."); }
             catch (e) { toast(e.message); } finally { b.disabled = false; }
           } }))),
-        h("section", { class: "kartu" }, h("h2", { style: "margin-bottom:6px" }, "Data"), h("p", { class: "redup", style: "margin-bottom:12px" }, "Data tersimpan di browser ini. Ekspor secara berkala sebagai cadangan."),
+        h("section", { class: "kartu" }, h("h2", { style: "margin-bottom:6px" }, "Data"), h("p", { class: "redup", style: "margin-bottom:12px" }, masukAkun() ? "Data tersimpan otomatis di server akun Anda. Cadangan tambahan bisa diunduh di sini." : "Data tersimpan di browser ini. Ekspor secara berkala sebagai cadangan."),
           h("div", { style: "display:flex;gap:8px;flex-wrap:wrap" },
             tombol("Ekspor cadangan", { ikon: "unduh", klik: () => { const a2 = h("a", { href: URL.createObjectURL(new Blob([JSON.stringify(S, null, 1)], { type: "application/json" })), download: "Cadangan PahamKerja " + isoTgl(Date.now()) + ".json" }); document.body.append(a2); a2.click(); a2.remove(); } }),
             tombol("Pulihkan dari file", { klik: () => fileImpor.click() }), fileImpor),
           h("hr", { style: "border:0;border-top:1px solid var(--border);margin:16px 0" }),
           h("div", { style: "display:flex;gap:8px;flex-wrap:wrap" },
-            tombol("Muat contoh Kedai Kopi", { klik: async () => { if (await konfirmasi("Ganti dengan contoh?", "Data saat ini akan diganti contoh Kedai Kopi. Ekspor dulu bila perlu.", "Ganti")) { const sv = S.pengaturan; S = dataContoh("kafe"); S.pengaturan = sv; simpan(true); pergi("beranda"); } } }),
-            tombol("Muat contoh Online Shop", { klik: async () => { if (await konfirmasi("Ganti dengan contoh?", "Data saat ini akan diganti contoh Online Shop.", "Ganti")) { const sv = S.pengaturan; S = dataContoh("olshop"); S.pengaturan = sv; simpan(true); pergi("beranda"); } } }),
-            tombol("Hapus semua data", { jenis: "btn-bahaya", ikon: "hapus", klik: async () => { if (await konfirmasi("Hapus semua data?", "Semua SOP, karyawan, dan progres di browser ini akan dihapus. Data di server tidak ikut terhapus.", "Hapus semua", true)) { try { localStorage.removeItem(KUNCI_DATA); } catch (e) {} S = null; location.hash = ""; render(); } } })))
+            masukAkun() ? null : tombol("Muat contoh Kedai Kopi", { klik: async () => { if (await konfirmasi("Ganti dengan contoh?", "Data saat ini akan diganti contoh Kedai Kopi. Ekspor dulu bila perlu.", "Ganti")) { const sv = S.pengaturan; S = dataContoh("kafe"); S.pengaturan = sv; simpan(true); pergi("beranda"); } } }),
+            masukAkun() ? null : tombol("Muat contoh Online Shop", { klik: async () => { if (await konfirmasi("Ganti dengan contoh?", "Data saat ini akan diganti contoh Online Shop.", "Ganti")) { const sv = S.pengaturan; S = dataContoh("olshop"); S.pengaturan = sv; simpan(true); pergi("beranda"); } } }),
+            tombol("Hapus semua data", { jenis: "btn-bahaya", ikon: "hapus", klik: async () => { if (await konfirmasi("Hapus semua data?", masukAkun() ? "Salinan data di browser ini dihapus dan Anda keluar dari akun. Data di server tetap aman." : "Semua SOP, karyawan, dan progres di browser ini akan dihapus.", "Hapus semua", true)) { try { localStorage.removeItem(KUNCI_DATA); } catch (e) {} S = null; location.hash = ""; render(); } } })))
       )
     )
   );
@@ -2147,16 +2370,16 @@ function langkahBerikut(o) {
 HALAMAN.saya = () => {
   const o = saya(), r = ringkas(o), next = langkahBerikut(o);
   return h("div", null,
-    h("div", { class: "info biru no-print", style: "margin-bottom:16px" }, "Kamu sedang melihat tampilan karyawan ", h("b", null, o.nama), ". Ganti kembali ke Pemilik lewat menu Lihat sebagai."),
+    h("div", { class: "info biru no-print", style: "margin-bottom:16px" }, "Kamu sedang melihat tampilan karyawan ", h("b", null, o.nama), ". Kembali ke tampilan pemilik lewat menu Tampilan di kiri atas."),
     h("section", { class: "kartu" },
       h("div", { class: "hero-karyawan" },
         h("div", { class: "cincin", style: "--p:" + r.persen }, h("div", null, h("div", null, h("b", null, r.persen + "%"), h("small", null, "selesai")))),
         h("div", { class: "tumbuh" },
           h("h1", { tabindex: "-1", id: "judul-halaman" }, "Halo, " + o.nama.split(" ")[0] + " 👋"),
           h("p", { class: "redup", style: "margin:4px 0 12px" }, "Kamu " + ((peranById(o.peranId) || {}).nama || "karyawan") + " di " + S.usaha.nama + ". " + (r.jalur.length ? r.selesai + " dari " + r.jalur.length + " SOP sudah selesai." : "Belum ada SOP yang ditugaskan.")),
-          next ? tautan("Lanjutkan: " + next.label, next.ke + "/" + next.s.id, { jenis: "btn-utama", ikon: "kanan" }) : r.jalur.length ? h("div", { class: "info hijau" }, "🎉 Semua pelatihan selesai. Kamu tetap bisa bertanya ke Mentor kapan saja.") : null))),
+          next ? h("span", { "data-tur": "lanjut", style: "display:inline-block" }, tautan("Lanjutkan: " + next.label, next.ke + "/" + next.s.id, { jenis: "btn-utama", ikon: "kanan" })) : r.jalur.length ? h("div", { class: "info hijau" }, "🎉 Semua pelatihan selesai. Kamu tetap bisa bertanya ke Mentor kapan saja.") : null))),
     h("h2", { style: "margin:24px 0 12px" }, "Jalur pelatihanmu"),
-    r.jalur.length ? h("ol", { class: "jalur" }, r.jalur.map((s, i) => {
+    r.jalur.length ? h("ol", { class: "jalur", "data-tur": "jalur" }, r.jalur.map((s, i) => {
       const st = statusSop(o, s);
       return h("li", null,
         h("div", { style: "display:flex;gap:10px;align-items:flex-start;justify-content:space-between;flex-wrap:wrap" },
@@ -2166,7 +2389,7 @@ HALAMAN.saya = () => {
           tautan((st.paham ? "✓ " : "1. ") + "Baca & tandai paham", "baca/" + s.id, { kecil: true, jenis: st.paham ? "btn-sekunder selesai" : "btn-sekunder" }),
           st.adaKuis ? tautan((st.lulus && st.pr.skorKuis != null ? "✓ " : "2. ") + "Kuis" + (st.pr.skorKuis != null ? " (" + st.pr.skorKuis + "%)" : ""), "kuis/" + s.id, { kecil: true, jenis: st.lulus && st.pr.skorKuis != null ? "btn-sekunder selesai" : "btn-sekunder" }) : null,
           st.adaLatihan ? tautan((st.pr.skorLatihan != null ? "✓ " : "3. ") + "Latihan kasus" + (st.pr.skorLatihan != null ? " (" + st.pr.skorLatihan + ")" : ""), "latihan/" + s.id, { kecil: true, jenis: st.pr.skorLatihan != null ? "btn-sekunder selesai" : "btn-sekunder" }) : null));
-    })) : h("section", { class: "kartu" }, kosong("🧭", "Belum ada SOP", "Pemilik belum menugaskan SOP untuk peranmu."))
+    })) : h("section", { class: "kartu" }, kosong("🧭", "Belum ada SOP", "Pemilik belum menugaskan SOP untuk posisimu."))
   );
 };
 function sopKaryawan(id) { const o = saya(); const s = sopById(id); return s && jalurOrang(o).some(x => x.id === id) ? { o, s } : null; }
@@ -2331,6 +2554,129 @@ HALAMAN.akun = () => {
         h("ul", { class: "periksa" }, [["menu", "Tampilkan menu utama"], ["sop", "Daftar SOP-mu"], ["kuis", "Mulai kuis berikutnya"], ["latihan", "Latihan kasus"], ["progres", "Lihat progresmu"], ["batal", "Hentikan kuis atau latihan"]].map(([k, d]) => h("li", null, h("span", { class: "t ya" }, "›"), h("span", null, h("b", null, k), " · " + d)))),
         h("p", { class: "redup", style: "margin-top:12px" }, "Selain perintah di atas, kamu bisa langsung mengetik pertanyaan apa pun tentang aturan kerja."))));
 };
+
+/* =====================================================================
+   TUR SOROT: panduan langkah demi langkah saat pertama kali dibuka
+   ===================================================================== */
+const TUR = {
+  pemilik: [
+    { judul: "Selamat datang di PahamKerja", teks: "Aplikasi ini membantu Anda menulis aturan kerja (SOP), melatih karyawan baru, dan melihat siapa yang sudah siap bekerja sendiri. Tur ini sekitar 1 menit." },
+    { sel: "[data-tur=nav]", judul: "Menu utama", teks: "Semua halaman ada di menu ini. Kita lihat satu per satu.", menu: true },
+    { rute: "beranda", sel: "[data-tur=mulai]", judul: "Mulai dari sini", teks: "Ikuti 4 langkah ini dari atas ke bawah. Langkah yang sudah selesai otomatis dicoret." },
+    { rute: "beranda", sel: "[data-tur=perhatian]", judul: "Siapa yang perlu dibantu", teks: "Karyawan yang tertinggal atau nilainya rendah muncul di sini, supaya Anda tahu siapa yang perlu didampingi." },
+    { sel: "[data-tur=nav-sop]", judul: "SOP artinya aturan kerja", teks: "Tulis aturan kerja di sini. Cukup tempel catatan atau rekam suara, lalu AI merapikannya menjadi langkah kerja, larangan, dan kuis.", menu: true },
+    { sel: "[data-tur=nav-templat]", judul: "Tidak perlu mulai dari nol", teks: "Pakai contoh SOP siap pakai untuk kafe, toko, online shop, rumah makan, dan laundry, lalu ubah sesuai aturan Anda.", menu: true },
+    { sel: "[data-tur=nav-tim]", judul: "Karyawan dan posisinya", teks: "Tambahkan karyawan dan pilih posisinya, misalnya Kasir. Setiap posisi punya daftar SOP yang wajib dipelajari. Setiap karyawan mendapat kode undangan.", menu: true },
+    { sel: "[data-tur=nav-laporan]", judul: "Pantau kesiapan tim", teks: "Lihat siapa yang sudah paham, nilai kuisnya, dan pertanyaan karyawan yang belum ada jawabannya di SOP.", menu: true },
+    { sel: "[data-tur=nav-hubungkan]", judul: "Belajar lewat HP", teks: "Karyawan bisa membaca SOP, ikut kuis, dan bertanya lewat Telegram. Undangan untuk karyawan dikirim dari halaman ini.", menu: true },
+    { sel: "[data-tur=viewer]", judul: "Coba jadi karyawan", teks: "Pilih nama karyawan di sini untuk melihat aplikasi dari sisi karyawan. Pilih Pemilik usaha untuk kembali.", menu: true },
+    { sel: "[data-tur=bantuan]", judul: "Butuh panduan lagi?", teks: "Tekan Panduan aplikasi kapan saja untuk mengulang tur ini. Selamat mencoba!", menu: true }
+  ],
+  karyawan: [
+    { judul: "Ini tampilan karyawan", teks: "Seperti inilah yang dilihat karyawan baru. Semua langkah belajarnya ada di satu halaman." },
+    { rute: "saya", sel: "[data-tur=lanjut]", judul: "Satu tombol untuk lanjut", teks: "Tombol ini selalu menunjukkan langkah berikutnya: baca SOP, kerjakan kuis, atau latihan kasus." },
+    { rute: "saya", sel: "[data-tur=jalur]", judul: "Urutan belajar", teks: "Setiap SOP punya tiga tahap: baca lalu tandai paham, kuis, dan latihan kasus. Tahap yang sudah selesai berwarna hijau." },
+    { sel: "[data-tur=nav-mentor]", judul: "Tanya kapan saja", teks: "Kalau lupa aturan, tanya Mentor. Jawabannya hanya diambil dari SOP usaha ini, jadi tidak mengarang.", menu: true },
+    { sel: "[data-tur=viewer]", judul: "Kembali ke pemilik", teks: "Pilih Pemilik usaha di sini untuk kembali ke tampilan pemilik.", menu: true }
+  ]
+};
+let tur = null;
+const turDitawarkan = {};
+const layarKecil = () => window.matchMedia("(max-width: 900px)").matches;
+function mulaiTur(nama) {
+  tutupTur();
+  tur = { nama, i: 0, langkah: TUR[nama], kembaliKe: location.hash };
+  tur.lapis = h("div", { class: "tur-lapis", "aria-hidden": "true" });
+  tur.sorot = h("div", { class: "tur-sorot tengah", "aria-hidden": "true" });
+  tur.kartu = h("div", { class: "tur-kartu", role: "dialog", "aria-modal": "true", "aria-labelledby": "tur-judul", "aria-describedby": "tur-teks" });
+  document.body.append(tur.lapis, tur.sorot, tur.kartu);
+  document.addEventListener("keydown", kunciTur, true);
+  window.addEventListener("resize", posisikanTur);
+  window.addEventListener("scroll", posisikanTur, true);
+  tampilLangkahTur();
+}
+function kunciTur(e) {
+  if (!tur) return;
+  if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); selesaiTur(); }
+  else if (e.key === "ArrowRight") { e.preventDefault(); majuTur(1); }
+  else if (e.key === "ArrowLeft") { e.preventDefault(); majuTur(-1); }
+  else if (e.key === "Tab") {
+    const f = [...tur.kartu.querySelectorAll("button:not([disabled])")];
+    if (!f.length) return;
+    const i = f.indexOf(document.activeElement);
+    if (e.shiftKey && i <= 0) { e.preventDefault(); f[f.length - 1].focus(); }
+    else if (!e.shiftKey && i === f.length - 1) { e.preventDefault(); f[0].focus(); }
+  }
+}
+function majuTur(d) {
+  if (!tur) return;
+  const j = tur.i + d;
+  if (j < 0) return;
+  if (j >= tur.langkah.length) { selesaiTur(); return; }
+  tur.i = j; tampilLangkahTur();
+}
+function tampilLangkahTur() {
+  const L = tur.langkah[tur.i];
+  if (L.rute && rute()[0] !== L.rute) { location.hash = "#/" + L.rute; }
+  const menuSudahBuka = !!$(".app.menu-buka");
+  if (L.menu && layarKecil()) bukaMenu(); else if (layarKecil()) tutupMenu();
+  const tunggu = L.rute ? 140 : (layarKecil() && L.menu !== undefined && !!L.menu !== menuSudahBuka ? 280 : (layarKecil() && !L.menu && menuSudahBuka ? 280 : 40));
+  const n = tur.langkah.length, akhir = tur.i === n - 1;
+  tur.kartu.replaceChildren(
+    h("div", { class: "tur-langkah" }, "Langkah " + (tur.i + 1) + " dari " + n),
+    h("h2", { id: "tur-judul" }, L.judul),
+    h("p", { id: "tur-teks" }, L.teks),
+    h("div", { class: "tur-kaki" },
+      h("div", { class: "tur-titik", "aria-hidden": "true" }, tur.langkah.map((_, k) => h("span", { class: k === tur.i ? "aktif" : "" }))),
+      h("div", { style: "display:flex;gap:6px;margin-left:auto" },
+        akhir ? null : tombol("Lewati", { jenis: "btn-hantu", kecil: true, klik: selesaiTur }),
+        tur.i > 0 ? tombol("Kembali", { kecil: true, klik: () => majuTur(-1) }) : null,
+        tombol(akhir ? "Selesai" : "Lanjut", { jenis: "btn-utama", kecil: true, klik: () => majuTur(1) })))
+  );
+  setTimeout(() => {
+    if (!tur) return;
+    const el = L.sel ? $(L.sel) : null;
+    if (el && !el.closest(".sidebar")) el.scrollIntoView({ block: "center", behavior: "instant" });
+    posisikanTur();
+    const b = tur.kartu.querySelector(".btn-utama"); if (b) b.focus({ preventScroll: true });
+  }, tunggu);
+}
+function posisikanTur() {
+  if (!tur) return;
+  const L = tur.langkah[tur.i], k = tur.kartu, vw = window.innerWidth, vh = window.innerHeight;
+  const el = L.sel ? $(L.sel) : null;
+  const r = el ? el.getBoundingClientRect() : null;
+  if (!r || (!r.width && !r.height)) {
+    tur.sorot.className = "tur-sorot tengah"; tur.sorot.removeAttribute("style");
+    k.style.left = Math.max(12, (vw - k.offsetWidth) / 2) + "px"; k.style.top = Math.max(12, (vh - k.offsetHeight) / 2) + "px";
+    return;
+  }
+  const pad = 6;
+  tur.sorot.className = "tur-sorot";
+  Object.assign(tur.sorot.style, { left: (r.left - pad) + "px", top: (r.top - pad) + "px", width: (r.width + pad * 2) + "px", height: (r.height + pad * 2) + "px" });
+  const kw = k.offsetWidth, kh = k.offsetHeight, gap = 14;
+  let left, top;
+  if (r.right + gap + kw <= vw - 12 && r.width < vw * 0.45) { left = r.right + gap; top = Math.min(Math.max(12, r.top), vh - kh - 12); }
+  else if (r.bottom + gap + kh <= vh - 12) { top = r.bottom + gap; left = Math.min(Math.max(12, r.left), vw - kw - 12); }
+  else if (r.top - gap - kh >= 12) { top = r.top - gap - kh; left = Math.min(Math.max(12, r.left), vw - kw - 12); }
+  else { top = vh - kh - 12; left = Math.max(12, (vw - kw) / 2); }
+  k.style.left = left + "px"; k.style.top = top + "px";
+}
+function tutupTur() {
+  if (!tur) return;
+  [tur.lapis, tur.sorot, tur.kartu].forEach(x => x && x.remove());
+  document.removeEventListener("keydown", kunciTur, true);
+  window.removeEventListener("resize", posisikanTur);
+  window.removeEventListener("scroll", posisikanTur, true);
+  tur = null;
+}
+function selesaiTur() {
+  if (!tur) return;
+  const nama = tur.nama;
+  tutupTur(); tutupMenu();
+  if (S) { if (!S.turSelesai) S.turSelesai = {}; S.turSelesai[nama] = true; simpan(true); }
+  toast("Tur selesai. Buka lagi kapan saja lewat Panduan aplikasi.");
+}
 
 /* =====================================================================
    MULAI
